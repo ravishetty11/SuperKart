@@ -1,11 +1,12 @@
 # for data manipulation
 import pandas as pd
+import numpy as np
 # for building the preprocessing and modeling pipeline
 from sklearn.compose import make_column_transformer
 from sklearn.pipeline import make_pipeline
 import xgboost as xgb
 from sklearn.model_selection import GridSearchCV
-from sklearn.metrics import classification_report
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 # for model serialization and experiment tracking
 import joblib
@@ -25,7 +26,6 @@ numeric_features = [
     'Product_Allocated_Area',
     'Product_MRP',
     'Store_Establishment_Year',
-    'Product_Store_Sales_Total',
 ]
 categorical_features = [
     'Product_Sugar_Content',
@@ -36,43 +36,39 @@ categorical_features = [
     'Store_Type'
 ]
 
-# Set the class weight to handle class imbalance
-class_weight = ytrain.value_counts()[0] / ytrain.value_counts()[1]
-
 # Define the preprocessing steps
 preprocessor = make_column_transformer(
     (StandardScaler(), numeric_features),
     (OneHotEncoder(handle_unknown='ignore'), categorical_features)
 )
-# Define base XGBoost model
-xgb_model = xgb.XGBClassifier(scale_pos_weight=class_weight, random_state=42)
 
-# Define hyperparameter grid
+# Define base XGBoost regressor model for continuous target
+xgb_model = xgb.XGBRegressor(random_state=42)
+
+# Define hyperparameter grid for regression
 param_grid = {
-    'xgbclassifier__n_estimators': [50, 75, 100, 125, 150],
-    'xgbclassifier__max_depth': [2, 3, 4],
-    'xgbclassifier__colsample_bytree': [0.4, 0.5, 0.6],
-    'xgbclassifier__colsample_bylevel': [0.4, 0.5, 0.6],
-    'xgbclassifier__learning_rate': [0.01, 0.05, 0.1],
-    'xgbclassifier__reg_lambda': [0.4, 0.5, 0.6],
+    'xgbregressor__n_estimators': [50, 100, 150],
+    'xgbregressor__max_depth': [3, 4, 5],
+    'xgbregressor__learning_rate': [0.01, 0.05, 0.1],
+    'xgbregressor__colsample_bytree': [0.6, 0.8],
 }
+
 # Model pipeline
 model_pipeline = make_pipeline(preprocessor, xgb_model)
 
 # Start MLflow run
 with mlflow.start_run():
     # Hyperparameter tuning with GridSearchCV
-    grid_search = GridSearchCV(model_pipeline, param_grid, cv=5, n_jobs=-1)
+    grid_search = GridSearchCV(model_pipeline, param_grid, cv=5, n_jobs=-1, scoring='r2')
     grid_search.fit(Xtrain, ytrain)
 
-    # Log every parameter combination tried during the search as a nested run,
-    # so all experiments can be compared side by side in the MLflow UI
+    # Log nested runs for hyperparameter visualization
     results = grid_search.cv_results_
     for i in range(len(results["params"])):
         with mlflow.start_run(nested=True):
             mlflow.log_params(results["params"][i])
-            mlflow.log_metric("mean_test_score", results["mean_test_score"][i])
-            mlflow.log_metric("std_test_score", results["std_test_score"][i])
+            mlflow.log_metric("mean_test_r2", results["mean_test_score"][i])
+            mlflow.log_metric("std_test_r2", results["std_test_score"][i])
 
     # Log the best hyperparameters in the main run
     mlflow.log_params(grid_search.best_params_)
@@ -80,35 +76,30 @@ with mlflow.start_run():
     # Store the best model
     best_model = grid_search.best_estimator_
 
-    # Set classification threshold
-    classification_threshold = 0.45
+    # Make predictions
+    y_pred_train = best_model.predict(Xtrain)
+    y_pred_test = best_model.predict(Xtest)
 
-    # Make predictions on the training and test data
-    y_pred_train_proba = best_model.predict_proba(Xtrain)[:, 1]
-    y_pred_train = (y_pred_train_proba >= classification_threshold).astype(int)
-
-    y_pred_test_proba = best_model.predict_proba(Xtest)[:, 1]
-    y_pred_test = (y_pred_test_proba >= classification_threshold).astype(int)
-
-    # Evaluation
-    train_report = classification_report(ytrain, y_pred_train, output_dict=True)
-    test_report = classification_report(ytest, y_pred_test, output_dict=True)
+    # Evaluation metrics for regression
+    train_r2 = r2_score(ytrain, y_pred_train)
+    test_r2 = r2_score(ytest, y_pred_test)
+    train_mae = mean_absolute_error(ytrain, y_pred_train)
+    test_mae = mean_absolute_error(ytest, y_pred_test)
+    train_rmse = np.sqrt(mean_squared_error(ytrain, y_pred_train))
+    test_rmse = np.sqrt(mean_squared_error(ytest, y_pred_test))
 
     # Log metrics
     mlflow.log_metrics({
-        "train_accuracy": train_report['accuracy'],
-        "train_precision": train_report['1']['precision'],
-        "train_recall": train_report['1']['recall'],
-        "train_f1-score": train_report['1']['f1-score'],
-        "test_accuracy": test_report['accuracy'],
-        "test_precision": test_report['1']['precision'],
-        "test_recall": test_report['1']['recall'],
-        "test_f1-score": test_report['1']['f1-score']
+        "train_r2": train_r2,
+        "test_r2": test_r2,
+        "train_mae": train_mae,
+        "test_mae": test_mae,
+        "train_rmse": train_rmse,
+        "test_rmse": test_rmse
     })
 
-    # Save the model next to app.py so the Streamlit app can load it directly,
-    # and log it as an MLflow artifact for traceability
-    model_path = "tourism_project/deployment/best_tourism_package_model_v1.joblib"
+    # Save the model to the deployment folder so Streamlit can locate it
+    model_path = "superkart_project/deployment/best_superkart_sales_model_v1.joblib"
     joblib.dump(best_model, model_path)
     mlflow.log_artifact(model_path, artifact_path="model")
-    print(f"Model saved to {model_path}")
+    print(f"Model saved successfully to {model_path}")
