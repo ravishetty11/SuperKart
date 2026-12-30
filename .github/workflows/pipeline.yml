@@ -24,7 +24,7 @@ jobs:
         run: python superkart_project/model_building/data_register.py
       - name: Upload Registered Dataset
         uses: actions/upload-artifact@v4
-        with: 
+        with:
           name: registered-data
           path: superkart_project/data/SuperKart.csv
 
@@ -76,4 +76,5 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add superkart_project/deployment/best_superkart_sales_model_v1.joblib
           git commit -m "Add trained model [skip ci]" || echo "No changes to commit"
+          git pull --rebase origin main  # Handle potential race conditions between concurrent runs
           git push
